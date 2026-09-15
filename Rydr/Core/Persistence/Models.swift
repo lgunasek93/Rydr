@@ -130,6 +130,13 @@ final class ScenicRoute {
     }
 }
 
+extension DriveRecord {
+    /// The recorded track as CoreLocation coordinates, for map rendering.
+    var coordinates: [CLLocationCoordinate2D] {
+        points.map(\.clLocationCoordinate)
+    }
+}
+
 /// A vehicle in the local garage. No auth, no cloud.
 @Model
 final class Vehicle {
