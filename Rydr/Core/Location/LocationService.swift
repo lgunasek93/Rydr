@@ -10,10 +10,15 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
 
     private(set) var authorizationStatus: CLAuthorizationStatus
+    /// Most recent fix seen, from either continuous updates or a one-shot request.
+    private(set) var latestLocation: CLLocation?
 
     /// Delivered for each batch of fixes while updating. Set by the recorder.
     /// Not observed — kept out of the @Observable tracking to avoid churn.
     @ObservationIgnored var onLocations: (([CLLocation]) -> Void)?
+
+    /// Pending one-shot `currentLocation()` awaiters.
+    @ObservationIgnored private var locationContinuations: [CheckedContinuation<CLLocation, Error>] = []
 
     override init() {
         authorizationStatus = manager.authorizationStatus
@@ -45,6 +50,28 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         manager.requestAlwaysAuthorization()
     }
 
+    /// One-shot current location, for discovery ("near me"). Returns a recent cached fix if
+    /// one is fresh, otherwise requests a single fix. Requires location authorization.
+    func currentLocation(maxAge: TimeInterval = 15) async throws -> CLLocation {
+        if let latestLocation, Date().timeIntervalSince(latestLocation.timestamp) < maxAge {
+            return latestLocation
+        }
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.requestLocation()
+        return try await withCheckedThrowingContinuation { continuation in
+            locationContinuations.append(continuation)
+        }
+    }
+
+    private func resolveContinuations(with result: Result<CLLocation, Error>) {
+        guard !locationContinuations.isEmpty else { return }
+        let pending = locationContinuations
+        locationContinuations.removeAll()
+        for continuation in pending {
+            continuation.resume(with: result)
+        }
+    }
+
     /// Begin high-accuracy background updates. Requires at least When-In-Use auth and the
     /// background-location plist entry, or `allowsBackgroundLocationUpdates` throws.
     func startUpdates() {
@@ -68,11 +95,16 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        if let last = locations.last {
+            latestLocation = last
+            resolveContinuations(with: .success(last))
+        }
         onLocations?(locations)
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         // Transient "unable to get a fix yet" errors are normal, especially in canyons.
-        // Denial is surfaced via authorization status instead, so nothing to do here.
+        // Denial is surfaced via authorization status. Only fail pending one-shot awaiters.
+        resolveContinuations(with: .failure(error))
     }
 }

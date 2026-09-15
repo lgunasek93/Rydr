@@ -17,6 +17,13 @@ enum Theme {
         )
     }
 
+    /// Color for a road given its score within the current results' range.
+    static func curvatureColor(score: Double, in range: ClosedRange<Double>) -> Color {
+        let span = range.upperBound - range.lowerBound
+        let t = span > 0 ? (score - range.lowerBound) / span : 1
+        return curvatureColor(forNormalizedScore: t)
+    }
+
     /// Distinct tint for curated "Featured" routes so they read differently from
     /// algorithmic results on the map (plan §6 step 6). Used from Milestone 4.
     static let featured = Color.orange
