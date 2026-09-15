@@ -1,0 +1,12 @@
+# Xcode / macOS
+.DS_Store
+DerivedData/
+build/
+*.xcuserstate
+
+# Xcode per-user settings (schemes, breakpoints, window state)
+xcuserdata/
+
+# Swift Package Manager
+.swiftpm/
+.build/
