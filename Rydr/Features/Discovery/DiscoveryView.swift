@@ -12,8 +12,30 @@ struct DiscoveryView: View {
     @State private var isWorking = false
     @State private var showResults = false
     @State private var didInitialFit = false
+    @State private var previewItem: RoadPreviewItem?
+    @State private var showingSettings = false
+    @State private var showingRoulette = false
+    @State private var showingFindRoads = false
+    @State private var visibleCenter: CLLocationCoordinate2D?
+    @State private var lastSearchedCenter: CLLocationCoordinate2D?
+    @State private var showSearchThisArea = false
+    @State private var searchTask: Task<Void, Never>?
+
+    @AppStorage("tuning_distanceFilter") private var distanceFilterRaw: String = DiscoveryTuning.defaultDistanceFilterRaw
+    @AppStorage("tuning_customDistanceMiles") private var customDistanceMiles: Double = DiscoveryTuning.defaultCustomDistanceMiles
 
     private let featured = FeaturedRoutesStore.shared.routes
+
+    private var activeDistanceFilter: RoadDistanceFilter {
+        RoadDistanceFilter(rawValue: distanceFilterRaw) ?? .any
+    }
+
+    private var filteredFeatured: [FeaturedRoute] {
+        guard activeDistanceFilter != .any else { return featured }
+        return featured.filter {
+            activeDistanceFilter.matches(lengthKm: $0.lengthKm, customTargetMiles: customDistanceMiles)
+        }
+    }
 
     private static let defaultRegion = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 33.45, longitude: -112.07), // Phoenix
@@ -26,8 +48,21 @@ struct DiscoveryView: View {
                 map
                 controlPanel.padding(16)
             }
+            .overlay(alignment: .top) {
+                searchThisAreaButton
+                    .padding(.top, 8)
+            }
             .navigationTitle("Discover")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                }
+            }
             .task {
                 // On first appearance, frame the whole curated set so the map feels full
                 // before the user searches (plan §13: "launch where your curated roads are").
@@ -38,13 +73,45 @@ struct DiscoveryView: View {
             }
             .sheet(isPresented: $showResults) {
                 DiscoveryResultsList(
-                    featured: featured,
+                    featured: filteredFeatured,
                     algorithmic: service.roads,
                     scoreRange: service.scoreRange,
                     onSelectFeatured: focus(onFeatured:),
                     onSelectAlgorithmic: focus(onAlgorithmic:)
                 )
                 .presentationDetents([.medium, .large])
+            }
+            .sheet(item: $previewItem) { item in
+                RoadPreviewSheet(item: item)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showingSettings) {
+                SettingsSheet()
+            }
+            .sheet(isPresented: $showingRoulette) {
+                RoadRouletteSheet(
+                    featured: featured,
+                    algorithmic: service.roads,
+                    onSelectRoute: { item in
+                        switch item {
+                        case .featured(let r): focus(onFeatured: r)
+                        case .discovered(let r): focus(onAlgorithmic: r)
+                        case .saved: break
+                        }
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showingFindRoads) {
+                FindRoadsSheet(
+                    isDiscovering: isWorking,
+                    onFindRoads: {
+                        discoverTapped()
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
         }
     }
@@ -73,13 +140,21 @@ struct DiscoveryView: View {
                     .stroke(Theme.featured, style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
                 if let start = route.startCoordinate {
                     Annotation(route.name, coordinate: start) {
-                        Image(systemName: "star.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(Theme.featured)
-                            .background(Circle().fill(.white).padding(2))
+                        Button {
+                            focus(onFeatured: route)
+                        } label: {
+                            Image(systemName: "star.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(Theme.featured)
+                                .background(Circle().fill(.white).padding(2))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
+        }
+        .onMapCameraChange(frequency: .onEnd) { context in
+            handleCameraChange(context.region.center)
         }
         .mapControls {
             MapUserLocationButton()
@@ -106,21 +181,38 @@ struct DiscoveryView: View {
                 EmptyView()
             }
 
-            Button(action: discoverTapped) {
-                HStack {
-                    if isWorking {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: "location.magnifyingglass")
+            HStack(spacing: 10) {
+                Button {
+                    showingFindRoads = true
+                } label: {
+                    HStack {
+                        if isWorking {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "location.magnifyingglass")
+                        }
+                        Text(isWorking ? "Finding roads…" : "Find Roads")
+                            .fontWeight(.semibold)
                     }
-                    Text(isWorking ? "Finding roads…" : "Discover Twisty Roads Near Me")
-                        .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isWorking)
+
+                Button {
+                    showingRoulette = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "dice.fill")
+                        Text("Surprise Me")
+                            .fontWeight(.semibold)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .tint(Theme.featured)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(isWorking)
         }
     }
 
@@ -142,8 +234,9 @@ struct DiscoveryView: View {
 
     private var summaryText: String {
         let algo = service.roads.count
-        if algo > 0 { return "\(algo) nearby · \(featured.count) featured" }
-        return "\(featured.count) featured"
+        let feat = filteredFeatured.count
+        if algo > 0 { return "\(algo) nearby · \(feat) featured" }
+        return "\(feat) featured"
     }
 
     private func banner(_ text: String, systemImage: String, tint: Color) -> some View {
@@ -156,12 +249,107 @@ struct DiscoveryView: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
+    @ViewBuilder
+    private var searchThisAreaButton: some View {
+        if showSearchThisArea, let visibleCenter {
+            Button {
+                searchThisAreaTapped(center: visibleCenter)
+            } label: {
+                HStack(spacing: 7) {
+                    if isWorking {
+                        ProgressView()
+                            .tint(.primary)
+                            .scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline.weight(.bold))
+                    }
+                    Text(isWorking ? "Searching Area…" : "Search This Area")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThickMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
+            }
+            .buttonStyle(.plain)
+            .disabled(isWorking)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
     // MARK: - Actions
+
+    private func handleCameraChange(_ center: CLLocationCoordinate2D) {
+        visibleCenter = center
+
+        guard let last = lastSearchedCenter else {
+            let defaultLoc = CLLocation(latitude: Self.defaultRegion.center.latitude, longitude: Self.defaultRegion.center.longitude)
+            let currLoc = CLLocation(latitude: center.latitude, longitude: center.longitude)
+            let dist = defaultLoc.distance(from: currLoc)
+            let threshold = min(DiscoveryTuning.searchRadiusMeters * 0.35, 7_000)
+            if dist > threshold && !showSearchThisArea {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    showSearchThisArea = true
+                }
+            }
+            return
+        }
+
+        let from = CLLocation(latitude: last.latitude, longitude: last.longitude)
+        let to = CLLocation(latitude: center.latitude, longitude: center.longitude)
+        let distance = from.distance(from: to)
+
+        let threshold = min(DiscoveryTuning.searchRadiusMeters * 0.35, 7_000)
+
+        if distance > threshold && !showSearchThisArea {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                showSearchThisArea = true
+            }
+        } else if distance <= threshold && showSearchThisArea {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                showSearchThisArea = false
+            }
+        }
+    }
+
+    private func searchThisAreaTapped(center: CLLocationCoordinate2D) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            showSearchThisArea = false
+        }
+        lastSearchedCenter = center
+        searchTask?.cancel()
+        isWorking = true
+        searchTask = Task {
+            defer { isWorking = false }
+            await service.discover(around: center)
+            if !Task.isCancelled && !service.roads.isEmpty {
+                showResults = true
+            }
+        }
+    }
 
     private func discoverTapped() {
         switch location.authorizationStatus {
         case .notDetermined:
-            location.requestWhenInUse()
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                showSearchThisArea = false
+            }
+            searchTask?.cancel()
+            isWorking = true
+            searchTask = Task {
+                defer { isWorking = false }
+                let status = await location.requestAuthorization()
+                guard !Task.isCancelled else { return }
+                switch status {
+                case .authorizedWhenInUse, .authorizedAlways:
+                    await performDiscovery()
+                case .denied, .restricted:
+                    service.setDenied()
+                default:
+                    break
+                }
+            }
         case .denied, .restricted:
             service.setDenied()
         default:
@@ -170,15 +358,29 @@ struct DiscoveryView: View {
     }
 
     private func runDiscovery() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            showSearchThisArea = false
+        }
+        searchTask?.cancel()
         isWorking = true
-        Task {
+        searchTask = Task {
             defer { isWorking = false }
-            do {
-                let fix = try await location.currentLocation()
-                await service.discover(around: fix.coordinate)
+            await performDiscovery()
+        }
+    }
+
+    /// Core "find near me" flow shared by the first-run (permission prompt) and normal paths.
+    private func performDiscovery() async {
+        do {
+            let fix = try await location.currentLocation()
+            lastSearchedCenter = fix.coordinate
+            await service.discover(around: fix.coordinate)
+            if !Task.isCancelled {
                 fitCameraToResults()
                 if !service.roads.isEmpty { showResults = true }
-            } catch {
+            }
+        } catch {
+            if !Task.isCancelled {
                 service.setLocationError()
             }
         }
@@ -187,11 +389,13 @@ struct DiscoveryView: View {
     private func focus(onFeatured route: FeaturedRoute) {
         showResults = false
         withAnimation { camera = .region(TrackGeometry.regionFitting(route.clCoordinates)) }
+        previewItem = .featured(route)
     }
 
     private func focus(onAlgorithmic road: DiscoveredRoad) {
         showResults = false
         withAnimation { camera = .region(TrackGeometry.regionFitting(road.clCoordinates)) }
+        previewItem = .discovered(road)
     }
 
     private func fitCameraToResults() {
@@ -288,8 +492,12 @@ private struct DiscoveryResultsList: View {
                 .frame(width: 12, height: 12)
             VStack(alignment: .leading, spacing: 2) {
                 Text(road.displayName).font(.body).lineLimit(1)
-                Text("\(RydrFormat.distance(road.lengthKm * 1000)) · score \(Int(road.curvatureScore))")
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("\(RydrFormat.distance(road.lengthKm * 1000)) · score \(Int(road.curvatureScore))")
+                    Text("·")
+                    Label(road.speedBadgeText, systemImage: "speedometer")
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)

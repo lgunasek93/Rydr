@@ -69,6 +69,10 @@ final class DriveRecorder {
         guard points.count >= 2, distanceMeters > 0 else { return nil }
 
         let avg = duration > 0 ? distanceMeters / duration : 0
+        // Compute the expensive geometry pass once, up front, and store it — every other
+        // reader (Garage totals, the detail view, the saved-summary sheet) then reads these
+        // stored numbers instead of re-walking the polyline on every redraw.
+        let geometry = DriveTelemetryAnalyzer.geometryStats(points: points, distanceMeters: distanceMeters)
         let record = DriveRecord(
             startedAt: startedAt,
             endedAt: ended,
@@ -77,7 +81,11 @@ final class DriveRecorder {
             durationSec: duration,
             avgSpeed: avg,
             maxSpeed: maxSpeed,
-            vehicleId: vehicleId
+            vehicleId: vehicleId,
+            cornerCount: geometry.totalCorners,
+            hairpinCount: geometry.hairpins,
+            sweeperCount: geometry.sweepingCurves,
+            twistinessScore: geometry.twistinessScore
         )
         context.insert(record)
         try? context.save()

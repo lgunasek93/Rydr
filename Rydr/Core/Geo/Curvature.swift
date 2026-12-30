@@ -12,7 +12,7 @@ struct CurvatureResult: Equatable {
     /// Whether this road passed the junk filters and should be ranked at all.
     var isValid: Bool
 
-    static let invalid = CurvatureResult(
+    nonisolated static let invalid = CurvatureResult(
         score: 0, lengthKm: 0, inflectionsPerKm: 0, maxSingleTurn: 0, isValid: false
     )
 }
@@ -20,9 +20,12 @@ struct CurvatureResult: Equatable {
 /// Curvature scoring (plan §7). Resamples to fixed spacing, then measures how much the
 /// heading changes per km. No elevation — curvature only for v1 — but the entry point
 /// leaves room for an `elevationWeight` later without a rewrite.
+///
+/// `nonisolated` throughout so `RoadDiscoveryService.rank` can call this from its detached,
+/// off-main-actor scoring task without hopping back to the main actor per way.
 enum Curvature {
     /// Score a raw OSM way polyline. `step` and thresholds come from `DiscoveryTuning`.
-    static func score(
+    nonisolated static func score(
         _ raw: [Coordinate],
         step: Double = DiscoveryTuning.resampleStepMeters
     ) -> CurvatureResult {
@@ -74,7 +77,7 @@ enum Curvature {
 
     /// A short polyline whose start and end nearly coincide is a roundabout / parking loop,
     /// not a driving road — reject it (plan §7 step 5).
-    private static func isTightLoop(_ points: [Coordinate], lengthKm: Double) -> Bool {
+    nonisolated private static func isTightLoop(_ points: [Coordinate], lengthKm: Double) -> Bool {
         guard let first = points.first, let last = points.last else { return false }
         return lengthKm <= DiscoveryTuning.loopRejectMaxLengthKm
             && GeoMath.distance(first, last) < DiscoveryTuning.loopRejectDistanceMeters

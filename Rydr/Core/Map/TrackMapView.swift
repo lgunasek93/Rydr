@@ -2,31 +2,81 @@ import SwiftUI
 import MapKit
 import CoreLocation
 
+/// Segment of a track colored according to speed or curvature metrics.
+struct TrackMapSegment: Identifiable {
+    var id: Int
+    var coordinates: [CLLocationCoordinate2D]
+    var color: Color
+}
+
 /// Reusable MapKit view that draws a recorded track as a polyline with start/end markers,
-/// framing the camera to fit the whole route. Used by the Library drive detail (Milestone 2)
-/// and reused for route previews later.
+/// optional multi-colored heatmap segments, and an interactive animated vehicle cursor.
 struct TrackMapView: View {
     let coordinates: [CLLocationCoordinate2D]
     var strokeColor: Color = Theme.accent
+    var segments: [TrackMapSegment]? = nil
+    var scrubbedCoordinate: CLLocationCoordinate2D? = nil
+    var scrubbedHeading: Double? = nil
+    var isInteractive: Bool = true
 
     var body: some View {
-        Map(initialPosition: .region(TrackGeometry.regionFitting(coordinates))) {
-            if coordinates.count >= 2 {
+        Map(
+            initialPosition: .region(TrackGeometry.regionFitting(coordinates)),
+            interactionModes: isInteractive ? .all : []
+        ) {
+            // Render heatmap segments if present
+            if let segments = segments, !segments.isEmpty {
+                ForEach(segments) { seg in
+                    MapPolyline(coordinates: seg.coordinates)
+                        .stroke(
+                            seg.color,
+                            style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round)
+                        )
+                }
+            } else if coordinates.count >= 2 {
+                // Solid default polyline
                 MapPolyline(coordinates: coordinates)
                     .stroke(
                         strokeColor,
-                        style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
+                        style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round)
                     )
             }
+
+            // Start marker
             if let start = coordinates.first {
                 Annotation("Start", coordinate: start) { endpointDot(.green) }
                     .annotationTitles(.hidden)
             }
+
+            // End marker
             if coordinates.count >= 2, let end = coordinates.last {
                 Annotation("End", coordinate: end) { endpointDot(.red) }
                     .annotationTitles(.hidden)
             }
+
+            // Interactive replay vehicle marker
+            if let scrubbed = scrubbedCoordinate {
+                Annotation("Car", coordinate: scrubbed) {
+                    ZStack {
+                        Circle()
+                            .fill(Theme.featured.opacity(0.35))
+                            .frame(width: 36, height: 36)
+
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 22, height: 22)
+                            .shadow(color: .black.opacity(0.3), radius: 3)
+
+                        Image(systemName: "location.north.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Theme.featured)
+                            .rotationEffect(.degrees(scrubbedHeading ?? 0))
+                    }
+                }
+                .annotationTitles(.hidden)
+            }
         }
+        .allowsHitTesting(isInteractive)
     }
 
     private func endpointDot(_ color: Color) -> some View {

@@ -2,14 +2,20 @@ import Foundation
 
 /// Pure spherical-geometry helpers used by curvature scoring and polyline resampling.
 /// Everything here is a plain function of its inputs so it can be verified deterministically.
+///
+/// Marked `nonisolated` throughout: the project defaults new declarations to `@MainActor`
+/// isolation (`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`), but these are pure math functions
+/// called from `Curvature.score` inside `RoadDiscoveryService.rank`, which runs off the main
+/// actor on a detached task. Without `nonisolated` here, every call would hop back to the
+/// main actor, serializing the whole scoring loop onto the UI thread again.
 enum GeoMath {
-    static let earthRadiusMeters = 6_371_000.0
+    nonisolated static let earthRadiusMeters = 6_371_000.0
 
-    static func toRadians(_ degrees: Double) -> Double { degrees * .pi / 180 }
-    static func toDegrees(_ radians: Double) -> Double { radians * 180 / .pi }
+    nonisolated static func toRadians(_ degrees: Double) -> Double { degrees * .pi / 180 }
+    nonisolated static func toDegrees(_ radians: Double) -> Double { radians * 180 / .pi }
 
     /// Great-circle (haversine) distance in meters.
-    static func distance(_ a: Coordinate, _ b: Coordinate) -> Double {
+    nonisolated static func distance(_ a: Coordinate, _ b: Coordinate) -> Double {
         let lat1 = toRadians(a.latitude)
         let lat2 = toRadians(b.latitude)
         let dLat = lat2 - lat1
@@ -20,7 +26,7 @@ enum GeoMath {
     }
 
     /// Initial bearing from `a` to `b`, in degrees [0, 360).
-    static func bearing(_ a: Coordinate, _ b: Coordinate) -> Double {
+    nonisolated static func bearing(_ a: Coordinate, _ b: Coordinate) -> Double {
         let lat1 = toRadians(a.latitude)
         let lat2 = toRadians(b.latitude)
         let dLon = toRadians(b.longitude - a.longitude)
@@ -31,7 +37,7 @@ enum GeoMath {
 
     /// Linear interpolation between two coordinates. Fine for the short (<50 m) segments
     /// resampling produces; great-circle interpolation would be overkill here.
-    static func interpolate(from a: Coordinate, to b: Coordinate, fraction: Double) -> Coordinate {
+    nonisolated static func interpolate(from a: Coordinate, to b: Coordinate, fraction: Double) -> Coordinate {
         Coordinate(
             latitude: a.latitude + (b.latitude - a.latitude) * fraction,
             longitude: a.longitude + (b.longitude - a.longitude) * fraction
@@ -39,7 +45,7 @@ enum GeoMath {
     }
 
     /// Normalize a heading difference into [-180, 180], handling the 360° wraparound.
-    static func normalizeHeadingDelta(_ delta: Double) -> Double {
+    nonisolated static func normalizeHeadingDelta(_ delta: Double) -> Double {
         var x = delta.truncatingRemainder(dividingBy: 360)
         if x > 180 { x -= 360 }
         if x < -180 { x += 360 }
@@ -47,7 +53,7 @@ enum GeoMath {
     }
 
     /// Total length of a polyline in meters.
-    static func polylineLength(_ points: [Coordinate]) -> Double {
+    nonisolated static func polylineLength(_ points: [Coordinate]) -> Double {
         guard points.count >= 2 else { return 0 }
         var total = 0.0
         for i in 1..<points.count {
@@ -59,7 +65,7 @@ enum GeoMath {
     /// Resample a polyline to a fixed spacing (meters) via linear interpolation along its
     /// length. OSM node spacing is wildly uneven, so all curvature math runs on the
     /// resampled points, never the raw nodes (plan §7).
-    static func resample(_ points: [Coordinate], step: Double) -> [Coordinate] {
+    nonisolated static func resample(_ points: [Coordinate], step: Double) -> [Coordinate] {
         guard points.count >= 2, step > 0 else { return points }
 
         // Cumulative distance to each input vertex.

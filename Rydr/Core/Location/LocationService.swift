@@ -20,6 +20,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// Pending one-shot `currentLocation()` awaiters.
     @ObservationIgnored private var locationContinuations: [CheckedContinuation<CLLocation, Error>] = []
 
+    /// Pending one-shot `requestAuthorization()` awaiters.
+    @ObservationIgnored private var authorizationContinuations: [CheckedContinuation<CLAuthorizationStatus, Never>] = []
+
     override init() {
         authorizationStatus = manager.authorizationStatus
         super.init()
@@ -43,6 +46,28 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// Ask for "When In Use" first — never demand "Always" up front (plan §11).
     func requestWhenInUse() {
         manager.requestWhenInUseAuthorization()
+    }
+
+    /// Requests "When In Use" authorization and suspends until the user responds, resolving
+    /// to the resulting status. If already decided, returns immediately without prompting —
+    /// callers that need to act on the *outcome* of a `.notDetermined` prompt (e.g. proceeding
+    /// with discovery only once authorized) should use this instead of the fire-and-forget
+    /// `requestWhenInUse()`, which leaves nothing to await the delegate callback.
+    func requestAuthorization() async -> CLAuthorizationStatus {
+        guard authorizationStatus == .notDetermined else { return authorizationStatus }
+        manager.requestWhenInUseAuthorization()
+        return await withCheckedContinuation { continuation in
+            authorizationContinuations.append(continuation)
+        }
+    }
+
+    private func resolveAuthorizationContinuations(with status: CLAuthorizationStatus) {
+        guard !authorizationContinuations.isEmpty else { return }
+        let pending = authorizationContinuations
+        authorizationContinuations.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: status)
+        }
     }
 
     /// Escalate to "Always" — only call when the user actually starts a recording.
@@ -76,8 +101,11 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// background-location plist entry, or `allowsBackgroundLocationUpdates` throws.
     func startUpdates() {
         manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.allowsBackgroundLocationUpdates = true
-        manager.showsBackgroundLocationIndicator = true
+        let backgroundModes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+        if backgroundModes.contains("location") {
+            manager.allowsBackgroundLocationUpdates = true
+            manager.showsBackgroundLocationIndicator = true
+        }
         manager.startUpdatingLocation()
     }
 
@@ -92,6 +120,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
+        resolveAuthorizationContinuations(with: authorizationStatus)
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

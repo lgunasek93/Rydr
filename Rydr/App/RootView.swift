@@ -1,33 +1,41 @@
 import SwiftUI
 import SwiftData
 
-/// Root tab navigation: Record / Discover / Library / Garage (plan §9, Milestone 0).
+/// Root tab navigation: Record / Discover / Library / Garage (Milestone 0)
+/// and First-Launch Safety Disclaimer gate (Milestone 6, plan §10).
 struct RootView: View {
     enum Tab: Hashable {
-        case record, discover, library, garage
+        case drive, garage
     }
 
-    @State private var selection: Tab = .discover
+    @AppStorage("hasAcceptedDisclaimer") private var hasAcceptedDisclaimer = false
+    @AppStorage("app_theme") private var appThemeRaw: String = AppTheme.phoenix.rawValue
+    @State private var selection: Tab = .drive
+    @State private var showingDisclaimer = false
+
+    private var activeAccent: Color {
+        (AppTheme(rawValue: appThemeRaw) ?? .phoenix).accentColor
+    }
 
     var body: some View {
         TabView(selection: $selection) {
-            RecorderView()
-                .tabItem { Label("Record", systemImage: "record.circle") }
-                .tag(Tab.record)
-
-            DiscoveryView()
-                .tabItem { Label("Discover", systemImage: "map") }
-                .tag(Tab.discover)
-
-            LibraryView()
-                .tabItem { Label("Library", systemImage: "books.vertical") }
-                .tag(Tab.library)
+            MainDriveView()
+                .tabItem { Label("Drive", systemImage: "steeringwheel") }
+                .tag(Tab.drive)
 
             GarageView()
                 .tabItem { Label("Garage", systemImage: "car.2") }
                 .tag(Tab.garage)
         }
-        .tint(Theme.accent)
+        .tint(activeAccent)
+        .onAppear {
+            if !hasAcceptedDisclaimer {
+                showingDisclaimer = true
+            }
+        }
+        .sheet(isPresented: $showingDisclaimer) {
+            SafetyDisclaimerView(isReviewMode: false)
+        }
     }
 }
 

@@ -11,6 +11,12 @@ struct DiscoveredRoad: Identifiable, Hashable {
     var curvatureScore: Double
     var lengthKm: Double
     var highway: String
+    var speedLimitMph: Int = 35
+    var isSpeedEstimated: Bool = false
+
+    var speedBadgeText: String {
+        isSpeedEstimated ? "~\(speedLimitMph) mph" : "\(speedLimitMph) mph"
+    }
 
     var displayName: String {
         if let name, !name.isEmpty { return name }

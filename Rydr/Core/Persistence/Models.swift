@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import CoreLocation
+import SwiftUI
 
 // MARK: - Value types
 //
@@ -14,17 +15,17 @@ struct Coordinate: Codable, Hashable, Sendable {
     var latitude: Double
     var longitude: Double
 
-    init(latitude: Double, longitude: Double) {
+    nonisolated init(latitude: Double, longitude: Double) {
         self.latitude = latitude
         self.longitude = longitude
     }
 
-    init(_ c: CLLocationCoordinate2D) {
+    nonisolated init(_ c: CLLocationCoordinate2D) {
         self.latitude = c.latitude
         self.longitude = c.longitude
     }
 
-    var clLocationCoordinate: CLLocationCoordinate2D {
+    nonisolated var clLocationCoordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 }
@@ -72,6 +73,17 @@ final class DriveRecord {
     /// Optional link to a Garage vehicle.
     var vehicleId: UUID?
 
+    // Geometry-derived stats (Phase 1 perf refactor). Computed once — at save time for new
+    // drives, lazily via `ensureGeometryStats` for legacy/imported ones — instead of being
+    // recomputed from `points` on every SwiftUI body evaluation. `nil` means "not yet
+    // computed", which SwiftData treats as a defaulted/optional property (lightweight
+    // migration) and which lets us tell "unknown" apart from a legitimately straight drive
+    // with 0 corners.
+    var cornerCount: Int? = nil
+    var hairpinCount: Int? = nil
+    var sweeperCount: Int? = nil
+    var twistinessScore: Double? = nil
+
     init(
         id: UUID = UUID(),
         startedAt: Date = Date(),
@@ -81,7 +93,11 @@ final class DriveRecord {
         durationSec: Double = 0,
         avgSpeed: Double = 0,
         maxSpeed: Double = 0,
-        vehicleId: UUID? = nil
+        vehicleId: UUID? = nil,
+        cornerCount: Int? = nil,
+        hairpinCount: Int? = nil,
+        sweeperCount: Int? = nil,
+        twistinessScore: Double? = nil
     ) {
         self.id = id
         self.startedAt = startedAt
@@ -92,6 +108,10 @@ final class DriveRecord {
         self.avgSpeed = avgSpeed
         self.maxSpeed = maxSpeed
         self.vehicleId = vehicleId
+        self.cornerCount = cornerCount
+        self.hairpinCount = hairpinCount
+        self.sweeperCount = sweeperCount
+        self.twistinessScore = twistinessScore
     }
 }
 
@@ -135,6 +155,51 @@ extension DriveRecord {
     var coordinates: [CLLocationCoordinate2D] {
         points.map(\.clLocationCoordinate)
     }
+
+    /// True once all four geometry-derived stats have been computed and stored.
+    var hasStoredGeometryStats: Bool {
+        cornerCount != nil && hairpinCount != nil && sweeperCount != nil && twistinessScore != nil
+    }
+
+    /// The persisted geometry stats, cheap to read when present. Returns zeroed stats when
+    /// not yet computed — callers that need correct numbers for a legacy drive should call
+    /// `ensureGeometryStats(context:)` first (or accept the async backfill pattern used by
+    /// the drives list).
+    var geometryStats: DriveGeometryStats {
+        guard hasStoredGeometryStats else {
+            return DriveGeometryStats(totalCorners: 0, sweepingCurves: 0, hairpins: 0, twistinessScore: 0)
+        }
+        return DriveGeometryStats(
+            totalCorners: cornerCount!,
+            sweepingCurves: sweeperCount!,
+            hairpins: hairpinCount!,
+            twistinessScore: twistinessScore!
+        )
+    }
+
+    /// Builds the full telemetry summary (including badges) from stored stats when present.
+    /// Pure — does not mutate or persist anything. Falls back to a full (expensive) geometry
+    /// pass if stats haven't been computed yet, so this always returns correct numbers; use
+    /// `ensureGeometryStats(context:)` beforehand on a hot path to avoid paying that cost
+    /// more than once.
+    func telemetrySummary() -> DriveTelemetrySummary {
+        let stats = hasStoredGeometryStats
+            ? geometryStats
+            : DriveTelemetryAnalyzer.geometryStats(points: points, distanceMeters: distanceMeters)
+        return DriveTelemetryAnalyzer.summary(stats: stats, distanceMeters: distanceMeters, startedAt: startedAt)
+    }
+
+    /// Lazily backfills geometry stats for legacy/imported drives that predate this field.
+    /// No-op (and cheap) once stats are already stored. Computes via the analyzer and saves.
+    func ensureGeometryStats(context: ModelContext) {
+        guard !hasStoredGeometryStats else { return }
+        let stats = DriveTelemetryAnalyzer.geometryStats(points: points, distanceMeters: distanceMeters)
+        cornerCount = stats.totalCorners
+        hairpinCount = stats.hairpins
+        sweeperCount = stats.sweepingCurves
+        twistinessScore = stats.twistinessScore
+        try? context.save()
+    }
 }
 
 /// A vehicle in the local garage. No auth, no cloud.
@@ -148,6 +213,7 @@ final class Vehicle {
     var drivetrain: String?
     var classTags: [String] = []
     var nickname: String?
+    var colorHex: String? = nil
 
     init(
         id: UUID = UUID(),
@@ -157,7 +223,8 @@ final class Vehicle {
         trim: String? = nil,
         drivetrain: String? = nil,
         classTags: [String] = [],
-        nickname: String? = nil
+        nickname: String? = nil,
+        colorHex: String? = nil
     ) {
         self.id = id
         self.make = make
@@ -167,5 +234,31 @@ final class Vehicle {
         self.drivetrain = drivetrain
         self.classTags = classTags
         self.nickname = nickname
+        self.colorHex = colorHex
+    }
+}
+
+extension Vehicle {
+    /// Resolved SwiftUI color for the vehicle's paint.
+    var displayColor: Color {
+        if let hex = colorHex, let c = Color(hex: hex) {
+            return c
+        }
+        return Theme.accent
+    }
+
+    /// The full display title: nickname if set, else "[year] make model" (year prefix only
+    /// when present). Canonical formatting shared by every screen that shows a vehicle's name.
+    var displayTitle: String {
+        if let nick = nickname, !nick.isEmpty { return nick }
+        let yearStr = year != nil ? "\(year!) " : ""
+        return "\(yearStr)\(make) \(model)"
+    }
+
+    /// The compact display title: nickname if set, else just the model — used in tight spaces
+    /// like filter pills and captions.
+    var displayShortTitle: String {
+        if let nick = nickname, !nick.isEmpty { return nick }
+        return model
     }
 }

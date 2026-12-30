@@ -50,4 +50,29 @@ struct TileCache {
         guard let data = try? Data(contentsOf: fileURL(for: box)) else { return nil }
         return try? JSONDecoder().decode(Entry.self, from: data)
     }
+
+    // MARK: - Maintenance
+
+    /// Deletes all cached road tiles from disk.
+    func clear() {
+        guard let files = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            try? fileManager.removeItem(at: file)
+        }
+    }
+
+    /// Returns count and formatted size of cached tiles.
+    func cacheSummary() -> String {
+        guard let files = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return "0 tiles cached"
+        }
+        var totalBytes: Int64 = 0
+        for file in files {
+            if let resources = try? file.resourceValues(forKeys: [.fileSizeKey]), let size = resources.fileSize {
+                totalBytes += Int64(size)
+            }
+        }
+        let formatted = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        return "\(files.count) tiles (\(formatted))"
+    }
 }
